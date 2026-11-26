@@ -390,7 +390,12 @@ func FailedProvisionThreshold(failedProvisionThreshold int) func(*ProvisionContr
 }
 
 // FailedDeleteThreshold is the threshold for max number of retries on failures
-// of Delete. Set to 0 to retry indefinitely. Defaults to 15.
+// of Delete. Set to 0 to retry indefinitely. Defaults to 15. The threshold is
+// not applied when Delete returns VolumeInUseError, because the deletion is
+// postponed rather than failed, so such a volume is retried indefinitely. The
+// retries still increment the volume's retry count, so a volume that was in
+// use for a while and then starts failing with different error can be past the threshold
+// already on its first try.
 func FailedDeleteThreshold(failedDeleteThreshold int) func(*ProvisionController) error {
 	return func(c *ProvisionController) error {
 		if c.HasRun() {
@@ -1033,6 +1038,11 @@ func (ctrl *ProvisionController) processNextVolumeWorkItem(ctx context.Context) 
 		defer ctrl.volumeQueue.Done(key)
 
 		if err := ctrl.syncVolumeHandler(ctx, key); err != nil {
+			if inUseErr, ok := err.(*VolumeInUseError); ok {
+				logger.V(4).Info("Retrying syncing volume because it is still in use", "key", key, "failures", ctrl.volumeQueue.NumRequeues(key), "reason", inUseErr.Reason)
+				ctrl.volumeQueue.AddRateLimited(key)
+				return nil
+			}
 			if ctrl.failedDeleteThreshold == 0 {
 				logger.Info("Retrying syncing volume", "key", key, "failures", ctrl.volumeQueue.NumRequeues(key))
 				ctrl.volumeQueue.AddRateLimited(key)
@@ -1647,7 +1657,10 @@ func (ctrl *ProvisionController) deleteVolumeOperation(ctx context.Context, volu
 		if inUseErr, ok := err.(*VolumeInUseError); ok {
 			// Volume is still in use, retry later without treating it as a failure.
 			logger.V(4).Info("Volume deletion postponed", "reason", inUseErr.Reason)
-			ctrl.eventRecorder.Event(volume, v1.EventTypeNormal, "VolumeDelete", err.Error())
+			// Only report it on the first attempt.
+			if ctrl.volumeQueue.NumRequeues(volume.Name) == 0 {
+				ctrl.eventRecorder.Event(volume, v1.EventTypeNormal, "VolumeDelete", err.Error())
+			}
 			return err
 		}
 		// Delete failed, emit an event.
