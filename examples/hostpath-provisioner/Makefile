@@ -14,13 +14,14 @@
 
 IMAGE?=hostpath-provisioner
 
-all: dep hostpath-provisioner image
+.PHONY: all dep hostpath-provisioner image clean
+all: image
 
 dep:
 	go mod tidy
 
-hostpath-provisioner:
-	CGO_ENABLED=0 go build -a -ldflags '-extldflags "-static"' -o hostpath-provisioner .
+hostpath-provisioner: dep
+	CGO_ENABLED=0 go build -ldflags '-extldflags "-static"' -o hostpath-provisioner .
 
 image: hostpath-provisioner
 	docker build -t $(IMAGE) -f Dockerfile.scratch .
